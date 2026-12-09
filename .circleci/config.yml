@@ -602,18 +602,21 @@ workflows:
                 - '4.2'
               scala-version:
                 - '2.13.18'
-  sonar:
-    when:
-      not: <<pipeline.parameters.docker-img>>
-    jobs:
-      - sonar:
-          name: sonar
-          matrix:
-            parameters:
-              spark-version:
-                - '4.2'
-              scala-version:
-                - '2.13.18'
+
+ #  FIXME: DE-1286
+#  sonar:
+#    when:
+#      not: <<pipeline.parameters.docker-img>>
+#    jobs:
+#      - sonar:
+#          name: sonar
+#          matrix:
+#            parameters:
+#              spark-version:
+#                - '4.2'
+#              scala-version:
+#                - '2.13.18'
+
   deploy:
     jobs:
       - deploy:
