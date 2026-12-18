@@ -1,9 +1,10 @@
 #!/bin/bash
 
 # Configuration environment variables:
-#   STARTER_MODE:             (single|cluster|activefailover), default single
-#   DOCKER_IMAGE:             ArangoDB docker image, default docker.io/arangodb/enterprise:latest
-#   STARTER_DOCKER_IMAGE:     ArangoDB Starter docker image, default docker.io/arangodb/arangodb-starter:latest
+#   STARTER_MODE:             (single|cluster), default single
+#   DOCKER_IMAGE:             ArangoDB docker image, default docker.io/arangodb/core:latest
+#   TOOLS_DOCKER_IMAGE:       ArangoDB client-tools docker image, default docker.io/arangodb/client-tools:latest
+#   STARTER_DOCKER_IMAGE:     ArangoDB Starter docker image
 #   SSL:                      (true|false), default false
 #   ARANGO_LICENSE_KEY:       only required for ArangoDB Enterprise
 
@@ -11,8 +12,23 @@
 # STARTER_MODE=cluster SSL=true ./start_db.sh
 
 STARTER_MODE=${STARTER_MODE:=single}
-DOCKER_IMAGE=${DOCKER_IMAGE:=docker.io/arangodb/enterprise:latest}
-STARTER_DOCKER_IMAGE=${STARTER_DOCKER_IMAGE:=docker.io/arangodb/arangodb-starter:latest}
+DOCKER_IMAGE=${DOCKER_IMAGE:=docker.io/arangodb/core:latest}
+STARTER_VERSION=$(docker run --rm -e ARANGO_NO_AUTH=1 --entrypoint arangodb ${DOCKER_IMAGE} --version | { read -r first rest; echo "${rest%%,*}"; })
+ARANGO_VERSION=$(docker run --rm --entrypoint arangod ${DOCKER_IMAGE} --version | awk '/^server-version:/ {print $2}')
+ARANGO_MAJOR_VERSION=$(echo "$ARANGO_VERSION" | cut -d'.' -f1)
+ARANGO_MINOR_VERSION=$(echo "$ARANGO_VERSION" | cut -d'.' -f1,2)
+echo "arangod version: $ARANGO_VERSION"
+echo "arangod major version: $ARANGO_MAJOR_VERSION"
+echo "arangod minor version: $ARANGO_MINOR_VERSION"
+STARTER_DOCKER_IMAGE=${STARTER_DOCKER_IMAGE:=docker.io/arangodb/arangodb-starter:$STARTER_VERSION}
+TOOLS_DOCKER_IMAGE=${TOOLS_DOCKER_IMAGE:=docker.io/arangodb/client-tools:latest}
+
+if [ "$ARANGO_MAJOR_VERSION" == "3" ]; then
+  TOOLS_DOCKER_IMAGE=$DOCKER_IMAGE
+fi
+
+echo "starter docker image: $STARTER_DOCKER_IMAGE"
+echo "tools docker image: $TOOLS_DOCKER_IMAGE"
 SSL=${SSL:=false}
 COMPRESSION=${COMPRESSION:=false}
 
@@ -24,6 +40,7 @@ set -e
 
 docker pull $STARTER_DOCKER_IMAGE
 docker pull $DOCKER_IMAGE
+docker pull $TOOLS_DOCKER_IMAGE
 
 LOCATION=$(pwd)/$(dirname "$0")
 AUTHORIZATION_HEADER=$(cat "$LOCATION"/jwtHeader)
@@ -47,6 +64,10 @@ if [ "$COMPRESSION" == "true" ]; then
     STARTER_ARGS="${STARTER_ARGS} --all.http.compress-response-threshold=1"
 fi
 
+if [ "$ARANGO_MINOR_VERSION" == "3.12" ]; then
+    STARTER_ARGS="${STARTER_ARGS} --all.experimental-vector-index=true"
+fi
+
 # data volume
 docker create -v /data --name arangodb-data alpine:3 /bin/true
 docker cp "$LOCATION"/jwtSecret arangodb-data:/data
@@ -57,6 +78,7 @@ docker run -d \
     -p 8528:8528 \
     --volumes-from arangodb-data \
     -v /var/run/docker.sock:/var/run/docker.sock \
+    --security-opt label=disable \
     -e ARANGO_LICENSE_KEY="$ARANGO_LICENSE_KEY" \
     $STARTER_DOCKER_IMAGE \
     $STARTER_ARGS \
@@ -66,7 +88,7 @@ docker run -d \
     --starter.address="${GW}" \
     --docker.image="${DOCKER_IMAGE}" \
     --starter.local --starter.mode=${STARTER_MODE} --all.log.level=debug --all.log.output=+ --log.verbose \
-    --all.server.descriptors-minimum=1024 --all.javascript.allow-admin-execute=true
+    --all.server.descriptors-minimum=1024 --all.javascript.allow-admin-execute=true --all.server.maximal-threads=128
 
 
 wait_server() {
@@ -87,7 +109,7 @@ set +e
 for a in ${COORDINATORS[*]} ; do
     echo ""
     echo "Setting username and password..."
-    docker run --rm ${DOCKER_IMAGE} arangosh --server.endpoint="$ARANGOSH_SCHEME://$a" --server.authentication=false --javascript.execute-string='require("org/arangodb/users").update("root", "test")'
+    docker run --rm ${TOOLS_DOCKER_IMAGE} arangosh --server.endpoint="$ARANGOSH_SCHEME://$a" --server.authentication=false --javascript.execute-string='require("org/arangodb/users").update("root", "test")'
 done
 set -e
 
@@ -104,9 +126,3 @@ for a in ${COORDINATORS[*]} ; do
     echo "$SCHEME://$a"
     echo ""
 done
-
-if [ "$STARTER_MODE" == "activefailover" ]; then
-  LEADER=$("$LOCATION"/find_active_endpoint.sh)
-  echo "Leader: $SCHEME://$LEADER"
-  echo ""
-fi
